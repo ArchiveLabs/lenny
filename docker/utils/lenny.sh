@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
 
+if ! command -v docker >/dev/null 2>&1; then
+    echo "[!] Docker is not installed or not on PATH. Install Docker (Docker Desktop on a Mac), start it, and try again." >&2
+    exit 1
+fi
+
 ./docker/configure.sh
 
 echo "[+] Loading .env files"

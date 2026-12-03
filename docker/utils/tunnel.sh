@@ -4,7 +4,17 @@ function install_cloudflared() {
     echo "[+] Installing cloudflared..."
 
     if [[ "$OSTYPE" == "darwin"* ]]; then
-        brew install cloudflared
+        if ! command -v brew >/dev/null 2>&1; then
+            echo "[!] Install cloudflared, then try again: brew install cloudflared"
+            echo "    No Homebrew? https://developers.cloudflare.com/cloudflare-one/connections/connect-apps/install-and-setup/installation/"
+            exit 1
+        fi
+        # Homebrew refuses to run as root; the installer runs this under sudo.
+        if [ "$(id -u)" = 0 ] && [ -n "${SUDO_USER:-}" ]; then
+            sudo -u "$SUDO_USER" brew install cloudflared
+        else
+            brew install cloudflared
+        fi
         OS="mac"
     elif [[ "$OSTYPE" == "linux-gnu"* ]] || [[ "$(uname -s)" == "Linux" ]]; then
         curl -L https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64 -o cloudflared

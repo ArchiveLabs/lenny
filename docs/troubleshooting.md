@@ -33,9 +33,11 @@ The update needs a clean git checkout, and untracked files count. Run `git statu
 
 The update engine only runs when `VERSION` changes. To restart everything with the current code and images, run `make start`.
 
-## `make update` or `make doctor` fails with "not a git repository"
+## `make start`, `make update` or `make doctor` fails with "not a git repository"
 
-The directory was created by `install.sh`, which downloads a tarball. Move to a git checkout: clone into a new directory, copy `.env`, `auth.env`, `ol.env`, `reader.env` and `loan.env` across, and run `make start` there. The containers and volumes belong to the compose project `lenny`, so data carries over.
+The directory was created by an older `install.sh`, which downloaded a tarball. Run the installer again from the directory that contains `lenny/`: it turns `lenny/` into a git checkout in place, keeps your env files and runs `make update`. Files that differ from `main` are saved in a git stash.
+
+Or move to a git checkout by hand: clone into a new directory, copy `.env`, `auth.env`, `ol.env`, `reader.env` and `loan.env` across, and run `make start` there. The containers and volumes belong to the compose project `lenny`, so data carries over.
 
 ## Port already in use
 

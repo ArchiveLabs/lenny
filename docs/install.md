@@ -56,11 +56,10 @@ The website points to a one-line installer:
 curl -fsSL https://raw.githubusercontent.com/ArchiveLabs/lenny/refs/heads/main/install.sh | sudo bash
 ```
 
-It installs Docker if missing, asks whether to preload books and enable lending, and builds Lenny. Know what it does before you use it on a server:
+It installs Docker on Linux if missing, asks whether to preload books and enable lending, and starts Lenny. On a Mac, install and start [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) first, and have [Homebrew](https://brew.sh) or `cloudflared` installed for the tunnel. Know what it does before you use it on a server:
 
-- It downloads a tarball of `main`, not a git checkout. `make update` and `make doctor` do not work in that directory. To move to a checkout, clone into a new directory, copy the five env files across, and run `make start` there. The containers and volumes are named after the project `lenny`, not the directory, so your data carries over.
-- It opens a public Cloudflare quick tunnel (`make tunnel`).
-- It builds every image locally (`make rebuild`) instead of pulling the prebaked ones. This needs more memory and time.
+- It clones the git repository into `./lenny`. If `./lenny` already exists, it updates it with `git pull --ff-only`, and runs `make update` before starting when Lenny was installed there before. A tarball from an older installer is turned into a git checkout in place instead; your env files are kept, and files that differ from `main` are saved in a git stash (`git stash show -p --include-untracked`).
+- It opens a public Cloudflare quick tunnel (`make tunnel`), then pulls the prebaked images and starts the stack.
 
 Non-interactive use: pass `-y` (or `LENNY_DEFAULTS=1`) to answer "no" to every prompt, and set `LENNY_PRELOAD=1`, `LENNY_LENDING=1` or `LENNY_INDEXED=1` to say yes to one.
 

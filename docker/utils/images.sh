@@ -27,7 +27,7 @@ lenny_load_baked_env() {
     if [ -z "${NEXT_PUBLIC_API_URL+x}" ] && [ -n "$root" ] && [ -f "$root/.env" ]; then
         local v
         v="$(grep -E '^NEXT_PUBLIC_API_URL=' "$root/.env" | tail -1 | cut -d= -f2-)"
-        # This MUST agree with how lenny.sh:6 reads the same file —
+        # This MUST agree with how lenny.sh:11 reads the same file —
         # `export $(grep -v '^#' .env | xargs)` — whose xargs strips matching
         # surrounding quotes. configure.sh writes the value unquoted, but a
         # hand-edited .env may quote it; without this strip the two parsers
@@ -49,7 +49,12 @@ lenny_export_image_tags() {
     lenny_load_baked_env
     for svc in $LENNY_IMAGE_SERVICES; do
         var="$(lenny_svc_tag_var "$svc")"
-        tag="$(bash "$_images_dir/image-hash.sh" tag "$svc")"
+        tag="$(bash "$_images_dir/image-hash.sh" tag "$svc")" || {
+            echo "[images] ERROR: cannot compute the $svc image tag; see the git error above." >&2
+            echo "[images]   Lenny must run from a git checkout. A directory made by an older" >&2
+            echo "[images]   install.sh is a tarball: run the installer again to convert it." >&2
+            return 1
+        }
         export "$var=$tag"
     done
 }
@@ -103,7 +108,7 @@ lenny_pull_images() {
     local allow_build="${LENNY_ALLOW_LOCAL_BUILD:-0}"
     local svc var tag ref pull_err build_list="" fatal=0
 
-    lenny_export_image_tags
+    lenny_export_image_tags || return 1
 
     for svc in $LENNY_IMAGE_SERVICES; do
         var="$(lenny_svc_tag_var "$svc")"

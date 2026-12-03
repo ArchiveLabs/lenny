@@ -14,68 +14,119 @@ for arg in "$@"; do
     esac
 done
 
-if [[ "$OSTYPE" == "linux-gnu"* ]]; then
-    OS="linux"
-elif [[ "$OSTYPE" == "darwin"* ]]; then
-    OS="mac"
-else
-    echo "[!] Only Mac & Linux supported, detected: $OSTYPE"
-    exit 1
-fi
+# POSIX sh only: `curl … | sudo sh` runs dash on Debian/Ubuntu, which has no [[ ]].
+case "$(uname -s)" in
+    Linux) OS="linux" ;;
+    Darwin) OS="mac" ;;
+    *)
+        echo "[!] Only Mac & Linux supported, detected: $(uname -s)"
+        exit 1
+        ;;
+esac
 
 if [ "$OS" = "linux" ]; then
   echo "[+] Updating package index (apt)..."
   sudo apt update -y
 
-  if ! require make; then
+  if ! command -v make >/dev/null 2>&1; then
     echo "[+] Installing build-essential (make, gcc, etc.)..."
     sudo apt install -y build-essential bc
   fi
 
-  if ! require curl; then
-    echo "[+] Installing curl..."
-    sudo apt install -y curl
-  fi
+  for pkg in curl git; do
+    if ! command -v "$pkg" >/dev/null 2>&1; then
+      echo "[+] Installing $pkg..."
+      sudo apt install -y "$pkg"
+    fi
+  done
+elif ! xcode-select -p >/dev/null 2>&1; then
+  echo "[!] Lenny needs git. Install Apple's command line tools, then run this installer again:"
+  echo "    xcode-select --install"
+  exit 1
+elif ! command -v cloudflared >/dev/null 2>&1 && ! command -v brew >/dev/null 2>&1; then
+  echo "[!] The tunnel needs cloudflared. Install Homebrew (https://brew.sh) or cloudflared, then run this installer again."
+  exit 1
 fi
 
-if [[ ! -d "lenny" ]]; then
+# A git checkout, not a tarball: image tags and `make update` are computed with git.
+LENNY_REPO="${LENNY_REPO:-https://github.com/ArchiveLabs/lenny.git}"  # override: forks, tests
+if [ ! -d "lenny" ]; then
   echo "[+] Downloading Lenny source code..."
-  mkdir -p lenny
-  curl -L https://github.com/ArchiveLabs/lenny/archive/refs/heads/main.tar.gz | tar -xz --strip-components=1 -C lenny
-  echo "[✓] Downloaded Lenny source code..."
+  git clone "$LENNY_REPO" lenny
+  echo "[✓] Downloaded Lenny source code."
+elif [ ! -e "lenny/.git" ] || [ -e "lenny/.git/lenny-converting" ] \
+     || ! git -C lenny rev-parse -q --verify HEAD >/dev/null 2>&1; then
+  # Older installers unpacked a tarball here. Turn it into a checkout in place;
+  # the env files are ignored by git, so they are kept. Files that differ from
+  # main (local edits, files main no longer has) go into a git stash, so nothing
+  # is lost and `make update` finds a clean tree. Safe to re-run if an earlier
+  # conversion stopped part-way.
+  echo "[+] Converting ./lenny into a git checkout (your env files are kept)..."
+  git -C lenny init -q
+  touch lenny/.git/lenny-converting
+  git -C lenny symbolic-ref HEAD refs/heads/main
+  git -C lenny remote add origin "$LENNY_REPO" 2>/dev/null || git -C lenny remote set-url origin "$LENNY_REPO"
+  git -C lenny fetch -q origin main
+  git -C lenny reset -q origin/main
+  git -C lenny branch -q -u origin/main
+  # Ignore what main ignores even if the tarball's .gitignore was edited, and
+  # never stash the env files, whatever any .gitignore says.
+  git -C lenny show origin/main:.gitignore > lenny/.git/info/exclude
+  git -C lenny -c user.name="Lenny installer" -c user.email=installer@localhost \
+      stash push -q -u -m "Files from the tarball install that differ from main" \
+      -- . ':(exclude)*.env'
+  : > lenny/.git/info/exclude
+  rm -f lenny/.git/lenny-converting
+  if [ -n "$(git -C lenny stash list)" ]; then
+    echo "[!] Files that differed from main were saved. To see them: cd lenny && git stash show -p --include-untracked"
+  fi
+else
+  # An old checkout may predate the targets used below.
+  echo "[+] Updating the existing checkout in ./lenny..."
+  git -C lenny pull --ff-only || {
+    echo "[!] 'git pull --ff-only' failed in ./lenny. Commit or discard your local changes there, then run this installer again."
+    exit 1
+  }
 fi
 
 # TODO: Switch to docker/utils/docker_helpers
 wait_for_docker_ready() {
     echo "[+] Waiting up to 1 minute for Docker to start..."
-    for i in {1..10}; do
-	docker info >/dev/null 2>&1 && { echo "[+] Docker ready, beginning Lenny install."; break; }
-	echo "Waiting for Docker ($i/10)..."
-	sleep 6
-	[[ $i -eq 10 ]] && { echo "Error: Docker not ready after 1 minute."; exit 1; }
+    i=1
+    # sudo -E: keeps DOCKER_HOST, and works when the installer is run without sudo.
+    until sudo -E docker info >/dev/null 2>&1; do
+        if [ "$i" -gt 10 ]; then
+            echo "Error: Docker not ready after 1 minute."
+            exit 1
+        fi
+        echo "Waiting for Docker ($i/10)..."
+        sleep 6
+        i=$((i + 1))
     done
+    echo "[+] Docker ready, beginning Lenny install."
 }
 
 if ! command -v docker >/dev/null 2>&1; then
-    echo "[+] Installing `docker` to build Lenny..."
-    if [ "$OS" == "mac" ]; then
-	if ! command -v brew >/dev/null 2>&1; then
-	    echo "[+] Installing Homebrew to get docker..."
-	    /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
-	fi
-	echo "[+] Installing Docker Desktop via Homebrew..."
-	brew install --cask docker
-	echo "[+] Loading docker..."
-	open -a Docker
-	echo "[+] Waiting for docker to start..."
-	wait_for_docker_ready
-    elif [ "$OS" == "linux" ]; then
-	curl -fsSL https://get.docker.com | sh && sudo usermod -aG docker "$USER"
-	sudo systemctl start docker
-	sudo systemctl enable docker
+    if [ "$OS" = "mac" ]; then
+        # Homebrew refuses to run as root, and this installer runs under sudo.
+        echo "[!] Docker is not installed. Install Docker Desktop, start it, then run this installer again:"
+        echo "    https://docs.docker.com/desktop/setup/install/mac-install/"
+        exit 1
     fi
-    wait_for_docker_ready
+    echo "[+] Installing Docker..."
+    curl -fsSL https://get.docker.com | sh && sudo usermod -aG docker "${SUDO_USER:-$USER}"
+    sudo systemctl start docker
+    sudo systemctl enable docker
 fi
+if [ "$OS" = "mac" ]; then
+    open -a Docker || true
+    # Under sudo, root does not see the user's Docker Desktop context. Without the
+    # /var/run/docker.sock symlink, point root at the user's socket instead.
+    if [ -z "${DOCKER_HOST:-}" ] && [ ! -S /var/run/docker.sock ] && [ -n "${SUDO_USER:-}" ]; then
+        export DOCKER_HOST="unix://$(eval echo "~$SUDO_USER")/.docker/run/docker.sock"
+    fi
+fi
+wait_for_docker_ready
 
 # ─── Install prompts ──────────────────────────────────────────────────
 # Ask three yes/no questions (preload / lending / OL indexing). `-y` or
@@ -142,9 +193,24 @@ export LENNY_OL_INDEXED="$INDEXED_ENV"
 
 cd lenny
 
+# An existing install needs `make update`: it runs the env sync and data
+# migrations (e.g. MinIO -> Garage) that a plain start skips. Not `configure`
+# first: new env files must be bootstrapped from the old .env by update.
+if [ -f .env ]; then
+    LENNY_MAKE_TARGETS="update tunnel"
+else
+    LENNY_MAKE_TARGETS="tunnel"
+fi
+
 # Preserve the env vars through sudo so configure.sh picks them up.
-sudo -E env LENNY_LENDING_MODE="$LENNY_LENDING_MODE" LENNY_OL_INDEXED="$LENNY_OL_INDEXED" \
-     make tunnel configure rebuild
+# `make tunnel` configures, pulls the prebaked images and starts the stack.
+# No `make rebuild`: it wipes the database, so re-running the installer lost data.
+# A nested sudo resets SUDO_USER/SUDO_UID to root; tunnel.sh needs the real
+# user for brew, and git needs SUDO_UID to trust a user-owned checkout.
+# shellcheck disable=SC2086 # LENNY_MAKE_TARGETS is a list of make targets
+sudo -E env SUDO_USER="${SUDO_USER:-$(id -un)}" SUDO_UID="${SUDO_UID:-$(id -u)}" \
+     LENNY_LENDING_MODE="$LENNY_LENDING_MODE" LENNY_OL_INDEXED="$LENNY_OL_INDEXED" \
+     make -j1 $LENNY_MAKE_TARGETS  # -j1: update must finish before tunnel starts
 
 # ─── Post-rebuild: Open Library auth (if lending enabled) ────────────
 # The ol_configure script authenticates against archive.org, writes the
