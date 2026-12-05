@@ -90,6 +90,14 @@ The quick-tunnel hostname changes each time. Readers and apps using the old URL 
 
 Check the path. On macOS, files in `~/Downloads`, `~/Desktop` or `~/Documents` may be blocked for the terminal; move the file elsewhere or give the terminal Full Disk Access.
 
+## The admin login page keeps coming back
+
+The password is accepted, but the browser drops the session cookie: it is `Secure`, and you opened the admin over plain `http://` (for example `http://<server-ip>:8080/admin`). Use HTTPS: set up [your own domain](install.md#your-own-domain), or run `make tunnel` for a temporary address. To reach the admin without either, forward the port over SSH and use `localhost`, which browsers exempt:
+
+```sh
+ssh -L 8080:localhost:8080 you@your-server   # then open http://localhost:8080/admin
+```
+
 ## Admin password lost
 
 ```sh

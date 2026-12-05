@@ -175,7 +175,35 @@ Limits: the tunnel always points at port 8080, even if you changed `LENNY_PORT`.
 
 ### Your own domain
 
-Run a TLS reverse proxy (Caddy, nginx, Traefik, a load balancer) that forwards to `http://127.0.0.1:8080`, then tell Lenny its public address:
+Lenny serves plain HTTP on port 8080, so put a TLS proxy in front of it. HTTPS is required, not optional: the admin, patron sign-in and members-only reading use `Secure` cookies, which browsers drop over plain `http://` (only `localhost` is exempt). Over plain HTTP the admin login page just comes back.
+
+#### With Caddy
+
+Caddy gets and renews a Let's Encrypt certificate by itself. Replace `library.example.org` with your hostname.
+
+1. **DNS.** Add an `A` record for the hostname pointing at the server's IP address. On Cloudflare, set it to **DNS only** (grey cloud). Through Cloudflare's proxy, Lenny sees Cloudflare's addresses instead of each patron's, and sessions tied to the patron's address break.
+2. **Caddy.** On the server (Ubuntu or Debian; for others see [Caddy's install guide](https://caddyserver.com/docs/install)):
+
+   ```sh
+   sudo apt install -y caddy
+   sudo tee /etc/caddy/Caddyfile >/dev/null <<'EOF'
+   library.example.org {
+       reverse_proxy 127.0.0.1:8080
+   }
+   EOF
+   sudo systemctl reload caddy
+   ```
+
+   Ports 80 and 443 must be reachable from the internet. Caddy forwards `Host`, `X-Forwarded-For` and `X-Forwarded-Proto` as Lenny needs.
+3. **Lenny.** In the `lenny` directory, close a quick tunnel if one is running (`make untunnel`; it clears `LENNY_PROXY`). In `.env`, set `LENNY_PROXY=https://library.example.org`. In `reader.env`, add the hostname to `MANIFEST_ALLOWED_DOMAINS`. Then run `make start`.
+4. **Check.** `curl -sI https://library.example.org/v1/api/health` answers `200`. Sign in at `https://library.example.org/admin`.
+5. **Close port 8080.** Lenny publishes it on every address, and Docker's published ports bypass `ufw`. Block it in your provider's firewall instead (on DigitalOcean: **Networking → Firewalls**, allowing only 22, 80 and 443).
+
+If the certificate fails, `journalctl -u caddy -n 50` says why. Usually DNS has not reached the server yet; Caddy retries on its own.
+
+#### Any other proxy
+
+Run a TLS reverse proxy (nginx, Traefik, a load balancer) that forwards to `http://127.0.0.1:8080`, then tell Lenny its public address:
 
 1. In `.env`, set `LENNY_PROXY=https://library.example.org` (no trailing slash). Lenny uses it in OPDS links, sign-in redirects and the OAuth metadata.
 2. In `reader.env`, add your hostname to `MANIFEST_ALLOWED_DOMAINS`, for example `MANIFEST_ALLOWED_DOMAINS=127.0.0.1,localhost,*.trycloudflare.com,library.example.org`.
