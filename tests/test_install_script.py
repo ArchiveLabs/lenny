@@ -92,8 +92,8 @@ def test_fresh_install_clones_and_starts(env):
     lenny = env["work"] / "lenny"
     assert git("status", "--porcelain", cwd=lenny) == ""
     assert git("rev-parse", "--abbrev-ref", "main@{upstream}", cwd=lenny) == "origin/main"
-    # The nested sudo must not lose the real user (brew, git ownership need it).
-    assert make_calls(env) == ["alice 1234 | -j1 tunnel"]
+    # The nested sudo must not lose the real user (git ownership needs it).
+    assert make_calls(env) == ["alice 1234 | -j1 start"]
 
 
 def test_tarball_is_converted_keeping_env_and_edits(env):
@@ -112,7 +112,7 @@ def test_tarball_is_converted_keeping_env_and_edits(env):
     assert "# local edit" in stash and "stale" in stash
     assert "LENNY_SEED" not in stash
     assert not (lenny / ".git" / "lenny-converting").exists()
-    assert make_calls(env) == ["alice 1234 | -j1 update tunnel"]
+    assert make_calls(env) == ["alice 1234 | -j1 update start"]
 
 
 def test_interrupted_conversion_resumes(env):
@@ -144,7 +144,7 @@ def test_rerun_pulls_and_updates_existing_install(env):
 
     assert "Converting" not in out
     assert (lenny / "VERSION").read_text() == "9.9.9\n"
-    assert make_calls(env)[-1] == "alice 1234 | -j1 update tunnel"
+    assert make_calls(env)[-1] == "alice 1234 | -j1 update start"
 
 
 def test_pull_images_refuses_outside_a_git_checkout(tmp_path):
