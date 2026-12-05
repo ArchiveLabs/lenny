@@ -21,3 +21,15 @@ def pytest_addoption(parser):
     """
     parser.addoption("--lenny", action="store", default=None,
                      help="base URL of a running Lenny node for browser tests")
+
+
+@pytest.fixture(autouse=True)
+def _forget_open_library_answers():
+    """The Open Library guard is one per process and serves fresh answers from memory,
+    so without this one test's answer would stand in for the next test's call."""
+    yield
+    from lenny.core.upstream import open_library
+    with open_library._lock:
+        open_library._stale.clear()
+        open_library._failures = 0
+        open_library._open_until = 0.0

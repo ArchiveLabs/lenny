@@ -88,8 +88,8 @@ class Cache:
             raise DatabaseInsertError(f"Failed to record cache entry: {str(e)}")
 
     @classmethod
-    def _count(cls, scope, key):
-        """Count unexpired entries for a given scope and key."""
+    def _count(cls, scope, key, on_error=0):
+        """Count unexpired entries for a given scope and key; `on_error` if the DB fails."""
         try:
             now = datetime.now(timezone.utc)
             count = db.query(CacheEntry).filter(
@@ -102,7 +102,7 @@ class Cache:
         except Exception as e:
             db.rollback()
             logger.warning(f"Cache count failed: {str(e)}")
-            return 0
+            return on_error
 
     @classmethod
     def is_throttled(cls, scope, key, limit, ttl, fail_closed=False):

@@ -253,7 +253,8 @@ def revoke_session_cookie(session: Optional[str]) -> bool:
     return True
 
 def is_session_revoked(session: str) -> bool:
-    return Cache._count(REVOKED_SESSION_SCOPE, _session_key(session)) > 0
+    # Fails closed: a logged-out session must not read again because the lookup failed.
+    return Cache._count(REVOKED_SESSION_SCOPE, _session_key(session), on_error=1) > 0
 
 def get_authenticated_email(session) -> Optional[str]:
     """Retrieves and verifies email from signed cookie. Rejects old-format (non-dict) cookies."""

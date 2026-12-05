@@ -16,9 +16,10 @@ cache_mb=$((total_mb * 3 / 4))
 # work_mem: small — Lenny is not query-heavy
 work_mb=4
 
-# max_connections: (workers × 2) + 10 headroom, minimum 20
-workers=${LENNY_WORKERS:-2}
-connections=$(( workers * 2 + 10 ))
+# max_connections: each api worker pools up to 20 connections (lenny/core/db.py:
+# pool_size 10 + max_overflow 10), plus 10 headroom for admin tools and migrations.
+workers=${LENNY_WORKERS:-3}
+connections=$(( workers * 20 + 10 ))
 [ "$connections" -lt 20 ] && connections=20
 
 exec docker-entrypoint.sh postgres \

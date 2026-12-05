@@ -50,10 +50,15 @@ def _make_url(path):
 _install_ol_timeout(_pyopds2_openlibrary)
 
 
-def _guarded_search(**kw):
-    """LennyDataProvider.search with a deadline, a breaker and a stale fallback."""
-    key = (kw.get("query"), kw.get("limit"), kw.get("offset"))
-    return _ol_guard.call(key, LennyDataProvider.search, **kw)
+def _guarded_search(variant=None, **kw):
+    """LennyDataProvider.search with a deadline, a breaker and a stale fallback.
+
+    The guard serves a recent answer from memory, so the key holds every argument:
+    the borrow and encryption maps change the records, and a loan must not show a
+    stale "Borrow". `variant` keeps apart callers that change the records afterwards.
+    """
+    key = (variant, tuple(sorted((k, repr(v)) for k, v in kw.items())))
+    return _ol_guard.cached(key, LennyDataProvider.search, **kw)
 
 
 LennyDataProvider.BASE_URL = _make_url("/v1/api/")
@@ -595,6 +600,7 @@ class LennyAPI:
 
         try:
             search_response = _guarded_search(
+                variant=use_direct,  # the records are marked with it below
                 query=cls._edition_key_query(edition_ids),
                 limit=limit,
                 # Paging already happened in the DB query above, and `query`
@@ -721,6 +727,7 @@ class LennyAPI:
                     continue
 
                 response = _guarded_search(
+                    variant=use_direct,  # the records are marked with it below
                     query=f"{query} AND {cls._edition_key_query(batch_ids)}",
                     limit=limit,
                     lenny_ids={edition_id: edition_id for edition_id in batch_ids},

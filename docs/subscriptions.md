@@ -123,7 +123,7 @@ Lenny admin writes these, and you rarely need to touch them by hand.
 | DELETE | `/v1/api/admin/subscriptions/{id}` | End one pass now. |
 | GET | `/v1/api/admin/stats/subscriptions` | `?from=YYYY-MM-DD&to=YYYY-MM-DD` (default: last 30 days). Returns `totals`, `previous`, `readers {new, returning}`, `by_day` and `devices`. |
 | GET | `/v1/api/admin/stats/subscriptions/books` | Adds `page`, `page_size` and `sort=opens\|patrons\|last_read`. |
-| GET | `/v1/api/items/{id}/access` | 204 or 403. nginx asks it before opening the reader. |
+| GET | `/v1/api/items/{id}/access` | 204 or 403. nginx asks it before opening the reader, and with `files=1` before serving each of the book's files from its cache. |
 
 Items accept and return `access_mode`. `encrypted` still works for older clients, and `encrypted: true` means `borrowable`. `PATCH /v1/api/admin/items/{id}` reports `loans_returned` when a change ends loans, and `GET /v1/api/admin/loans?item=<OLID>` counts a book's loans first.
 

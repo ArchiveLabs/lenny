@@ -25,6 +25,34 @@ from lenny.core.exceptions import ItemNotFoundError
 from lenny.configs import READIUM_BASE_URL
 from urllib.parse import quote
 
+# One pooled client per worker, reused for every request. Building one per request
+# loaded the CA bundle and opened a new TCP connection each time: 3.2 ms of a 8.7 ms
+# request, and a new port per file that runs out near 470 requests/s.
+# Also the cap on what one worker asks of readium at once: 64 per worker swamped
+# readium and Garage (connect timeouts, 31% failed on 1,000 opens of one book).
+_LIMITS = httpx.Limits(max_connections=16, max_keepalive_connections=16)
+# No pool deadline: under overload a request waits for a free connection, as it did
+# before pooling, instead of failing with a 500 after 10 s.
+_TIMEOUT = httpx.Timeout(10, connect=2, pool=None)
+sync_client = httpx.Client(verify=False, limits=_LIMITS, timeout=_TIMEOUT)
+_async_client = None
+
+
+def async_client() -> httpx.AsyncClient:
+    """Created on first use, inside the worker's event loop."""
+    global _async_client
+    if _async_client is None:
+        _async_client = httpx.AsyncClient(limits=_LIMITS, timeout=_TIMEOUT)
+    return _async_client
+
+
+async def close_clients():
+    global _async_client
+    if _async_client is not None:
+        await _async_client.aclose()
+        _async_client = None
+
+
 class ReadiumAPI:
 
     @classmethod
@@ -32,11 +60,9 @@ class ReadiumAPI:
         if not LennyAPI.Item.exists(book_id):
             raise ItemNotFoundError(f"Item {book_id} doesn't exist")
         readium_url = cls.make_url(book_id, format, "/manifest.json")
-        with httpx.Client(verify=False) as client:
-            resp = client.get(readium_url, follow_redirects=True)
-            resp.raise_for_status()
-            manifest = resp.json()
-            return cls.patch_manifest(manifest, book_id)
+        resp = sync_client.get(readium_url, follow_redirects=True)
+        resp.raise_for_status()
+        return cls.patch_manifest(resp.json(), book_id)
     
     @classmethod
     def make_url(cls, book_id, format, readium_path):
