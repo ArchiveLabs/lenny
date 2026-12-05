@@ -1,6 +1,14 @@
+# Every container's log is capped (3 x 10 MB) so a log flood cannot fill the disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
 
   api:
+    logging: *logging
     # Prebaked by CI and pulled by `make update` / lenny.sh (see docker/utils/images.sh).
     # The tag is the content hash of this image's inputs (docker/utils/image-hash.sh),
     # exported as LENNY_API_TAG. The `:-local` fallback is a sentinel that is never
@@ -41,11 +49,14 @@ services:
       - lenny_network
 
   db:
+    logging: *logging
     image: postgres:16
     container_name: lenny_db
     restart: always
     entrypoint: ["/bin/sh", "/pg_tune.sh"]
     environment:
+      # pg_tune.sh sizes max_connections from the api's worker count.
+      LENNY_WORKERS: ${LENNY_WORKERS:-3}
       POSTGRES_DB: ${DB_NAME}
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
@@ -63,6 +74,7 @@ services:
       - lenny_network
 
   s3:
+    logging: *logging
     image: dxflrs/garage:v2.3.0
     container_name: lenny_object_store
     # Loopback only: api and readium reach Garage over lenny_network, and its S3
@@ -90,6 +102,7 @@ services:
       - lenny_network
 
   reader:
+    logging: *logging
     container_name: lenny_reader
     # Prebaked by CI (the most expensive build in the stack). Tag = LENNY_READER_TAG,
     # the content hash of docker/reader/Dockerfile; `:-local` is a never-published
@@ -117,6 +130,7 @@ services:
       - lenny_network
 
   admin:
+    logging: *logging
     # Prebaked by CI. NEXT_PUBLIC_API_URL is inlined into the client bundle at build
     # time, so it is folded into LENNY_ADMIN_TAG's hash: an install that sets a custom
     # value gets a distinct tag, misses the ghcr cache, and builds locally — never a
@@ -145,6 +159,7 @@ services:
       - lenny_network
 
   opds:
+    logging: *logging
     # Prebaked by CI. Tag = LENNY_OPDS_TAG, the content hash of the Dockerfile plus
     # lock-to-lenny.py and nginx.conf; `:-local` is the never-published dev sentinel.
     image: ghcr.io/archivelabs/lenny-opds:${LENNY_OPDS_TAG:-local}
@@ -157,6 +172,7 @@ services:
       - lenny_network
 
   readium:
+    logging: *logging
     image: ghcr.io/readium/readium:0.10.1
     container_name: lenny_readium
     # Never publish: Readium serves any book by its base64 path with no auth.
@@ -183,7 +199,6 @@ services:
       --address 0.0.0.0
       --scheme file
       --scheme s3
-      --debug
     networks:
       - lenny_network
 

@@ -38,6 +38,9 @@ After editing a file by hand, apply it with `make start`. Settings the admin UI 
 | `BRIET_REDEEM_URL` | `https://demo.market.briet.app/api/redeem-lenny` | BRIET bundle redemption endpoint used by `make briet-redeem`. The default is BRIET's demo marketplace. |
 | `LENNY_OL_TIMEOUT` | not set (`8`) | Seconds to wait for Open Library per call. After 3 failures in a row Lenny stops calling for 30 seconds and serves its last good copy. |
 | `LENNY_OL_STALE_TTL` | not set (`3600`) | Seconds a last-good Open Library response may be served while Open Library is down. |
+| `LENNY_OL_FRESH_TTL` | not set (`600`) | Seconds a catalog, book-page or search answer from Open Library is served from memory without asking again. When it ages, one background call per worker refreshes it while patrons keep getting the copy they have. |
+| `LENNY_OL_CONCURRENCY` | not set (`8`) | Most Open Library calls one API worker makes at once, whatever the traffic. |
+| `LENNY_OL_MAX_ENTRIES` | not set (`20000`) | Most Open Library answers one API worker keeps in memory. |
 | `OL_PROVIDER_NAME` | not set | Overrides the provider name `make ol-connect` registers with Open Library (default `lenny_<your host>`). |
 | `LENNY_SSL_CRT`, `LENNY_SSL_KEY` | empty | Only used when running `python -m lenny.app` outside Docker. The Docker setup ignores them; put TLS in front of nginx instead. |
 | `READER_PORT`, `READIUM_PORT` | `3000`, `15080` | Internal ports of the reader and Readium on the Docker network. Not published. Leave them as they are: nginx and Readium are not configured to follow a change. |

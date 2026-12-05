@@ -29,11 +29,28 @@ class _Fake:
                               request=httpx.Request("GET", url))
 
 
+class _FakeAsync:
+    """Stands in for readium's pooled AsyncClient."""
+    def __init__(self, urls):
+        self.urls = urls
+
+    def build_request(self, method, url, **kw):
+        import httpx
+        return httpx.Request(method, url, **kw)
+
+    async def send(self, request, stream=False):
+        import httpx
+        self.urls.append(str(request.url).split("?")[0])
+        return httpx.Response(200, stream=httpx.ByteStream(b"<html/>"), headers={"content-type": "application/xhtml+xml"},
+                              request=request)
+
+
 @pytest.fixture
 def fetched(monkeypatch):
-    import httpx
+    from lenny.core import readium
     urls = []
-    monkeypatch.setattr(httpx, "Client", lambda *a, **k: _Fake(urls))
+    monkeypatch.setattr(readium, "sync_client", _Fake(urls))
+    monkeypatch.setattr(readium, "async_client", lambda: _FakeAsync(urls))
     return urls
 
 

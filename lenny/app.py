@@ -48,6 +48,12 @@ def _warm_preload_catalog() -> None:
     threading.Thread(target=catalog.warm, name="preload-catalog-warm", daemon=True).start()
 
 
+@app.on_event("shutdown")
+async def _close_readium_client() -> None:
+    from lenny.core.readium import close_clients
+    await close_clients()
+
+
 @app.on_event("startup")
 def _seed_default_oauth_clients() -> None:
     """Make a fresh node trust the consumers Lenny ships with (Book Server).

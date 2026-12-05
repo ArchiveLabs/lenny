@@ -9,6 +9,9 @@ logger = logging.getLogger(__name__)
 engine_kwargs = {'echo': DEBUG}
 if not DB_URI.startswith('sqlite'):
     engine_kwargs['client_encoding'] = 'utf8'
+    # Per worker process. docker/utils/pg_tune.sh sizes max_connections from this:
+    # workers x (POOL_SIZE + MAX_OVERFLOW) + 10. Keep the two in step.
+    engine_kwargs.update(pool_size=10, max_overflow=10, pool_timeout=10, pool_pre_ping=True)
 elif ':memory:' in DB_URI:
     # An in-memory SQLite database lives inside a single connection, so the
     # default pool hands each checkout a fresh, empty database. That is
@@ -31,15 +34,30 @@ class LennyBase:
 
 Base = declarative_base(cls=LennyBase)
 
-async def run_blocking(fn, *args, **kwargs):
+_ol_threads = None
+
+
+def ol_threads():
+    """Threads for routes that wait on Open Library, kept apart from the shared pool:
+    a slow Open Library then fills these, never the threads readers' auth checks need.
+    Created on first use, inside the worker's event loop."""
+    global _ol_threads
+    if _ol_threads is None:
+        import anyio
+        _ol_threads = anyio.CapacityLimiter(4)
+    return _ol_threads
+
+
+async def run_blocking(fn, *args, limiter=None, **kwargs):
     """Run blocking `fn` in the thread pool so a slow call (Open Library, the
     mailer) cannot stall every other request on this worker.
 
     `session` is thread-local and the app's cleanup middleware only clears the
     event-loop thread's, so the pool thread clears its own when done; otherwise
     a failed transaction would be inherited by whichever request lands there next.
+    `limiter` (e.g. `ol_threads()`) caps how many such calls run at once.
     """
-    from starlette.concurrency import run_in_threadpool
+    import anyio
 
     def call():
         try:
@@ -47,7 +65,7 @@ async def run_blocking(fn, *args, **kwargs):
         finally:
             session.remove()
 
-    return await run_in_threadpool(call)
+    return await anyio.to_thread.run_sync(call, limiter=limiter)
 
 
 def init():

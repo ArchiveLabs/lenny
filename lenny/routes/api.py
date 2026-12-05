@@ -49,9 +49,11 @@ from fastapi.responses import (
     RedirectResponse,
     Response,
     JSONResponse,
+    StreamingResponse,
 )
+from starlette.background import BackgroundTask
 from lenny.core import auth, librarians
-from lenny.core.db import run_blocking
+from lenny.core.db import run_blocking, ol_threads
 from lenny.core.api import LennyAPI, auth_document
 from lenny.core import ol_bootstrap
 from lenny.core.cache import Cache
@@ -82,11 +84,12 @@ from lenny.core.exceptions import (
     RateLimitError,
 )
 from lenny.schemas.ol import OLLoginRequest
+from lenny.core import readium
 from lenny.core.readium import ReadiumAPI
 from lenny.core.oauth2 import AccessToken
 from lenny.core.models import Item, Loan, SubscriptionRead, ACCESS_MODES
 from lenny.core import ghost
-from lenny.core.utils import hash_email, parse_modified_since, to_iso_utc
+from lenny.core.utils import encode_book_path, hash_email, parse_modified_since, to_iso_utc
 from lenny.core.db import session as db
 from urllib.parse import quote
 
@@ -325,6 +328,26 @@ def _auth_redirect(request: Request, result: dict) -> RedirectResponse:
     )
 
 
+def _authorize_item(request: Request, session: Optional[str], book_id: str, scope: str, detach: bool):
+    """Item, identity and loan or lease, in one call: `(item, email, email_hashed, result)`.
+
+    `result` is None when there is no such book, or nothing to return. With `detach`
+    the item leaves this thread's session as soon as it is loaded, so the caller can
+    read its columns after the thread's session is closed.
+    """
+    item = Item.exists(book_id)
+    if item is None or (scope == "borrow" and not item.is_lendable):
+        return item, None, False, None
+    if detach:
+        db.expunge(item)
+    email, email_hashed = None, False
+    if item.is_login_required:  # an open book needs no identity, so skip the session lookup
+        # Identity resolution (cookie OR bearer token) lives here in the
+        # routes layer; auth_check only authorizes the resolved identity.
+        email, email_hashed = item_identity(request, session, item, scope=scope)
+    return item, email, email_hashed, LennyAPI.auth_check(item, email=email, email_hashed=email_hashed)
+
+
 def requires_item_auth(scope: str = "loans:read"):
     """Gate the item-reading routes on an authenticated, borrowing patron.
 
@@ -357,15 +380,18 @@ def requires_item_auth(scope: str = "loans:read"):
             # is a closed set: anything else (`23.epub`, `../x`) reads another book.
             if format not in ("epub", ".epub"):
                 return JSONResponse(status_code=400, content={"detail": "Unsupported format"})
-            if item := Item.exists(book_id):
+            if scope == "borrow":
+                # Returning writes through `item`, so it stays in this thread's session.
+                item, email, email_hashed, result = _authorize_item(request, session, book_id, scope, False)
+            else:
+                # Reading runs ~9 times per book open: keep its SQL off the event loop.
+                item, email, email_hashed, result = await run_blocking(
+                    _authorize_item, request, session, book_id, scope, True)
+            if item:
                 if item.subscription:
                     request.scope["lenny.members_only"] = True  # app.py strips CORS from the answer
-                if scope == "borrow" and not item.is_lendable:
+                if result is None:
                     return _nothing_to_return(request, item)
-                # Identity resolution (cookie OR bearer token) lives here in the
-                # routes layer; auth_check only authorizes the resolved identity.
-                email, email_hashed = item_identity(request, session, item, scope=scope)
-                result = LennyAPI.auth_check(item, email=email, email_hashed=email_hashed)
                 if result.get('error') == 'subscription_required':
                     patron = (email if email_hashed else hash_email(email)) if email else None
                     return _members_only(request, patron)
@@ -494,7 +520,9 @@ async def get_opds_catalog(request: Request, offset: Optional[int]=None, limit: 
         )
 
     try:
-        feed = LennyAPI.opds_feed(offset=offset, limit=limit, auth_mode_direct=is_direct_auth_mode(auth_mode, beta), email=email, modified_since=modified_since_dt)
+        feed = await run_blocking(
+            LennyAPI.opds_feed, offset=offset, limit=limit, auth_mode_direct=is_direct_auth_mode(auth_mode, beta),
+            email=email, modified_since=modified_since_dt, limiter=ol_threads())
     except Exception as e:
         logger.exception("OPDS feed error")
         raise HTTPException(status_code=503, detail="Service temporarily unavailable")
@@ -515,7 +543,7 @@ async def opds_search(request: Request, query: Optional[str] = "", limit: Option
     if limit is not None:
         sf_kwargs["limit"] = limit
     return Response(
-        content=json.dumps(LennyAPI.search_feed(**sf_kwargs)),
+        content=json.dumps(await run_blocking(LennyAPI.search_feed, **sf_kwargs, limiter=ol_threads())),
         media_type="application/opds+json"
     )
 
@@ -534,9 +562,10 @@ async def get_opds_item(request: Request, book_id: int, session: Optional[str] =
 
     return Response(
         content=json.dumps(
-            LennyAPI.opds_feed(
+            await run_blocking(
+                LennyAPI.opds_feed,
                 olid=book_id, auth_mode_direct=is_direct_auth_mode(auth_mode, beta),
-                email=email, email_hashed=email_hashed,
+                email=email, email_hashed=email_hashed, limiter=ol_threads(),
             )
         ),
         media_type="application/opds-publication+json"
@@ -544,21 +573,32 @@ async def get_opds_item(request: Request, book_id: int, session: Optional[str] =
 
 
 @router.get("/items/{book_id}/access")
-async def item_access(request: Request, book_id: str, session: Optional[str] = Cookie(None)):
+async def item_access(request: Request, book_id: str, session: Optional[str] = Cookie(None), files: bool = False):
     """nginx asks this before serving the reader page: 204 may read, 403 may not.
 
     Without it a patron with no loan or pass gets Thorium's "unable to load this
     publication"; with it, nginx sends them to /items/{id}/read, which explains.
     An unknown book is let through so the reader shows its own not-found.
+
+    nginx also asks it before serving a book's files from its cache (lenny.conf), and
+    a 204 carries what that needs: readium's key for the book, the item's version
+    (so a re-upload misses the cache) and whether the book is members-only. It asks
+    with `files=1`, so an unknown book is refused there rather than let through.
     """
-    item = await run_blocking(Item.exists, book_id)
-    if item is None or not item.is_login_required:
-        return Response(status_code=204)
+    item, _, _, result = await run_blocking(
+        _authorize_item, request, extract_session(request, session), book_id, "loans:read", True)
+    if item is None:
+        return Response(status_code=403 if files else 204, headers={"Cache-Control": "no-store"})
     if item.subscription:  # whether a visitor holds a pass is nobody else's business
         request.scope["lenny.members_only"] = True
-    email, email_hashed = item_identity(request, extract_session(request, session), item)
-    result = await run_blocking(LennyAPI.auth_check, item, email=email, email_hashed=email_hashed)
-    return Response(status_code=403 if "error" in result else 204, headers={"Cache-Control": "no-store"})
+    if "error" in result:
+        return Response(status_code=403, headers={"Cache-Control": "no-store"})
+    return Response(status_code=204, headers={
+        "Cache-Control": "no-store",
+        "X-Readium-Key": encode_book_path(book_id, ".epub"),
+        "X-Item-Version": str(int(item.updated_at.timestamp())) if item.updated_at else "0",
+        "X-Lenny-Members": "1" if item.subscription else "0",
+    })
 
 
 @router.get("/items/{book_id}/read")
@@ -572,7 +612,7 @@ async def get_manifest(request: Request, book_id: str, format: str=".epub", sess
     if item.subscription and email:
         patron = email if request.state.email_hashed else hash_email(email)
         await run_blocking(SubscriptionRead.record, item.id, patron, request.headers.get("user-agent"))
-    return ReadiumAPI.get_manifest(book_id, format)
+    return await run_blocking(ReadiumAPI.get_manifest, book_id, format)
 
 @router.get("/items/{book_id}/readium/{readium_path:path}")
 @requires_item_auth()
@@ -582,12 +622,21 @@ async def proxy_readium(request: Request, book_id: str, readium_path: str, forma
     if any(seg in (".", "..") for seg in readium_path.split("/")) or any(c in readium_path for c in "?#\\"):
         raise HTTPException(status_code=400, detail="Bad path")
     readium_url = ReadiumAPI.make_url(book_id, format, readium_path)
-    with httpx.Client() as client:
-        r = client.get(readium_url, params=dict(request.query_params))
-        if readium_url.endswith('.json'):
-            return r.json()
-        content_type = r.headers.get("Content-Type", "application/octet-stream")
-        return Response(content=r.content, media_type=content_type)
+    client = readium.async_client()
+    # Plain bytes from readium: nginx compresses for clients that accept it.
+    r = await client.send(client.build_request("GET", readium_url, params=request.query_params,
+                                               headers={"Accept-Encoding": "identity"}), stream=True)
+    if readium_url.endswith('.json'):
+        await r.aread()
+        await r.aclose()
+        return r.json()
+    headers = {k: r.headers[k] for k in ("content-length", "content-encoding", "etag", "last-modified")
+               if k in r.headers}
+    if r.status_code == 200:
+        headers["Cache-Control"] = "private, max-age=86400"  # a book reopened today costs no request
+    return StreamingResponse(r.aiter_raw(), status_code=r.status_code, headers=headers,
+                             media_type=r.headers.get("content-type", "application/octet-stream"),
+                             background=BackgroundTask(r.aclose))
 
 
 @router.api_route('/items/{book_id}/borrow', methods=["GET", "POST"])
