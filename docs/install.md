@@ -56,10 +56,10 @@ The website points to a one-line installer:
 curl -fsSL https://raw.githubusercontent.com/ArchiveLabs/lenny/refs/heads/main/install.sh | sudo bash
 ```
 
-It installs Docker on Linux if missing, asks whether to preload books and enable lending, and starts Lenny. On a Mac, install and start [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) first, and have [Homebrew](https://brew.sh) or `cloudflared` installed for the tunnel. Know what it does before you use it on a server:
+It installs Docker on Linux if missing, asks whether to preload books and enable lending, and starts Lenny. On a Mac, install and start [Docker Desktop](https://docs.docker.com/desktop/setup/install/mac-install/) first. Know what it does before you use it on a server:
 
 - It clones the git repository into `./lenny`. If `./lenny` already exists, it updates it with `git pull --ff-only`, and runs `make update` before starting when Lenny was installed there before. A tarball from an older installer is turned into a git checkout in place instead; your env files are kept, and files that differ from `main` are saved in a git stash (`git stash show -p --include-untracked`).
-- It opens a public Cloudflare quick tunnel (`make tunnel`), then pulls the prebaked images and starts the stack.
+- It pulls the prebaked images and starts the stack on port 8080. It opens no public address: run `make tunnel` for a temporary one (a quick tunnel lasts at most about 24 hours), or set up [your own domain](#your-own-domain).
 
 Non-interactive use: pass `-y` (or `LENNY_DEFAULTS=1`) to answer "no" to every prompt, and set `LENNY_PRELOAD=1`, `LENNY_LENDING=1` or `LENNY_INDEXED=1` to say yes to one.
 
