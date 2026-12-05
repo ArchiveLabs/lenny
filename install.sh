@@ -43,9 +43,6 @@ elif ! xcode-select -p >/dev/null 2>&1; then
   echo "[!] Lenny needs git. Install Apple's command line tools, then run this installer again:"
   echo "    xcode-select --install"
   exit 1
-elif ! command -v cloudflared >/dev/null 2>&1 && ! command -v brew >/dev/null 2>&1; then
-  echo "[!] The tunnel needs cloudflared. Install Homebrew (https://brew.sh) or cloudflared, then run this installer again."
-  exit 1
 fi
 
 # A git checkout, not a tarball: image tags and `make update` are computed with git.
@@ -197,20 +194,22 @@ cd lenny
 # migrations (e.g. MinIO -> Garage) that a plain start skips. Not `configure`
 # first: new env files must be bootstrapped from the old .env by update.
 if [ -f .env ]; then
-    LENNY_MAKE_TARGETS="update tunnel"
+    LENNY_MAKE_TARGETS="update start"
 else
-    LENNY_MAKE_TARGETS="tunnel"
+    LENNY_MAKE_TARGETS="start"
 fi
 
 # Preserve the env vars through sudo so configure.sh picks them up.
-# `make tunnel` configures, pulls the prebaked images and starts the stack.
+# `make start` configures, pulls the prebaked images and starts the stack. No
+# tunnel: a quick tunnel lasts at most about a day and changes its address on
+# restart, so a public address is the operator's choice (`make tunnel`, or a domain).
 # No `make rebuild`: it wipes the database, so re-running the installer lost data.
-# A nested sudo resets SUDO_USER/SUDO_UID to root; tunnel.sh needs the real
-# user for brew, and git needs SUDO_UID to trust a user-owned checkout.
+# A nested sudo resets SUDO_USER/SUDO_UID to root; git needs SUDO_UID to trust a
+# user-owned checkout.
 # shellcheck disable=SC2086 # LENNY_MAKE_TARGETS is a list of make targets
 sudo -E env SUDO_USER="${SUDO_USER:-$(id -un)}" SUDO_UID="${SUDO_UID:-$(id -u)}" \
      LENNY_LENDING_MODE="$LENNY_LENDING_MODE" LENNY_OL_INDEXED="$LENNY_OL_INDEXED" \
-     make -j1 $LENNY_MAKE_TARGETS  # -j1: update must finish before tunnel starts
+     make -j1 $LENNY_MAKE_TARGETS  # -j1: update must finish before start
 
 # ─── Post-rebuild: Open Library auth (if lending enabled) ────────────
 # The ol_configure script authenticates against archive.org, writes the
@@ -240,3 +239,5 @@ echo "[✓] Lenny installation complete!"
 echo "    Admin: open /admin and sign in as 'admin' with ADMIN_PASSWORD from auth.env."
 echo "    Then set your name, email and password under My account; add people under Team."
 echo "    No ADMIN_PASSWORD? Run: lenny admin-create NAME=\"Your Name\" EMAIL=you@example.org"
+echo "    Lenny is on port 8080 of this machine. For a temporary public address run"
+echo "    'make tunnel' in ./lenny; for a library's own domain see docs/install.md."
