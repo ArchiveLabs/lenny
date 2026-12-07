@@ -24,6 +24,7 @@ from lenny.core.exceptions import (
     DatabaseInsertError,
     BookUnavailableError,
     PatronLoanLimitError,
+    ItemNotFoundError,
 )
 import enum
 import datetime
@@ -99,6 +100,9 @@ class Item(Base):
     loan_duration_days = Column(Integer, nullable=True)
     created_at = Column(DateTime(timezone=True), default=func.now())
     updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now())
+    # Set when an admin archives the book: patrons can no longer find, read or borrow it,
+    # but its files, row, loans and reads are kept, and restoring it clears this.
+    archived_at = Column(DateTime(timezone=True), nullable=True)
 
     @property
     def access_mode(self) -> str:
@@ -186,10 +190,12 @@ class Item(Base):
         return True
 
     @classmethod
-    def _select(cls, encrypted=None, modified_since=None, access_mode=None, subscription=None):
+    def _select(cls, encrypted=None, modified_since=None, access_mode=None, subscription=None,
+                archived=False):
         """Shared filter for the catalogue queries, so `get_many` and `count`
-        can never drift apart and disagree about how many items match."""
-        q = db.query(cls)
+        can never drift apart and disagree about how many items match.
+        `archived=True` lists the archived books instead of the library."""
+        q = db.query(cls).filter(cls.archived_at.is_not(None) if archived else cls.archived_at.is_(None))
         if encrypted is not None:
             q = q.filter(cls.encrypted == encrypted)
         if access_mode is not None:
@@ -203,7 +209,7 @@ class Item(Base):
 
     @classmethod
     def get_many(cls, offset=None, limit=None, encrypted=None, modified_since=None, access_mode=None,
-                 subscription=None):
+                 subscription=None, archived=False):
         # Ordered by `updated_at` so that incremental harvesting is coherent: a
         # consumer paging with `modified_since` walks the catalogue oldest-change
         # first and can stop when it has caught up. Without an ORDER BY, Postgres
@@ -212,7 +218,7 @@ class Item(Base):
         # `id` breaks ties, since a bulk import gives many rows one timestamp.
         return (
             cls._select(encrypted=encrypted, modified_since=modified_since, access_mode=access_mode,
-                        subscription=subscription)
+                        subscription=subscription, archived=archived)
             .order_by(cls.updated_at.asc(), cls.id.asc())
             .offset(offset)
             .limit(limit)
@@ -230,12 +236,35 @@ class Item(Base):
 
     @classmethod
     def exists(cls, olid):
-        return db.query(Item).filter(Item.openlibrary_edition == olid).first()
+        """The book in the library with this edition, never an archived one."""
+        return db.query(Item).filter(Item.openlibrary_edition == olid, Item.archived_at.is_(None)).first()
 
     @classmethod
-    def get_all(cls):
-        """Return all items as {openlibrary_edition: Item} mapping."""
-        items = db.query(cls).all()
+    def held(cls, olid):
+        """The row for this edition, archived or not: an archived book still holds its edition."""
+        return db.query(Item).filter(Item.openlibrary_edition == olid).first()
+
+    def archive(self) -> int:
+        """Hide the book from patrons, keeping its files, row and history; the caller commits.
+
+        Locks the row first, so a borrow running at the same time either finishes before
+        (and its loan is returned here) or sees the book archived. Returns how many active
+        loans were returned.
+        """
+        db.query(Item).filter(Item.id == self.id).with_for_update().populate_existing().first()
+        now = datetime.datetime.now(datetime.timezone.utc)
+        self.archived_at = now
+        return (db.query(Loan).filter(Loan.item_id == self.id, *Loan._active_filters())
+                .update({Loan.returned_at: now}, synchronize_session=False))
+
+    @classmethod
+    def get_all(cls, archived=False):
+        """Return items as {openlibrary_edition: Item}: the library, the archived books
+        (`archived=True`), or both (`archived=None`)."""
+        q = db.query(cls)
+        if archived is not None:
+            q = q.filter(cls.archived_at.is_not(None) if archived else cls.archived_at.is_(None))
+        items = q.all()
         return {item.openlibrary_edition: item for item in items}
 
     def unborrow(self, email: str, hashed: bool = False):
@@ -314,6 +343,9 @@ class Item(Base):
         db.query(Item).filter(
             Item.id == self.id
         ).with_for_update().populate_existing().first()
+        if self.archived_at is not None:  # archived while we waited for the lock
+            db.rollback()
+            raise ItemNotFoundError(f"Item '{self.openlibrary_edition}' not found.")
         if not self.is_lendable:  # made open or members-only while we waited for the lock
             db.rollback()
             raise LoanNotRequiredError

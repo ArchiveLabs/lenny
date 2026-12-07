@@ -16,7 +16,7 @@ from pyopds2.provider import DataProvider
 from lenny import configs as _configs
 from lenny.core import db, s3, auth, ghost
 from lenny.core.utils import hash_email, parse_modified_since, to_iso_utc, is_valid_epub
-from lenny.core.models import Item, FormatEnum, Loan, Subscription, ACCESS_MODES, lock_editions
+from lenny.core.models import Item, FormatEnum, Loan, Subscription, SubscriptionRead, ACCESS_MODES, lock_editions
 from lenny.core.openlibrary import OpenLibrary
 from lenny.core.upstream import open_library as _ol_guard, install_timeout as _install_ol_timeout
 import pyopds2_openlibrary as _pyopds2_openlibrary
@@ -433,7 +433,7 @@ class LennyAPI:
     @classmethod
     def admin_search_items(
         cls, q: str, encrypted: Optional[bool] = None, limit: Optional[int] = None,
-        access_mode: Optional[str] = None,
+        access_mode: Optional[str] = None, archived: bool = False,
     ) -> tuple[list[dict], bool]:
         """Returns `(items, ol_unavailable)`. `ol_unavailable=True` means a
         batch failed to reach Open Library — the caller can't tell that
@@ -441,7 +441,7 @@ class LennyAPI:
         otherwise, which is exactly what a transient OL outage looked like
         from the admin UI (silently empty, not an error)."""
         limit = max(1, min(int(limit or 50), 200))
-        all_items = Item.get_all()
+        all_items = Item.get_all(archived=archived)
         if encrypted is not None:
             all_items = {k: v for k, v in all_items.items() if v.encrypted == encrypted}
         if access_mode is not None:
@@ -500,7 +500,7 @@ class LennyAPI:
 
     @classmethod
     def get_enriched_items(cls, olid=None, fields=None, offset=None, limit=None, encrypted=None,
-                           modified_since=None, access_mode=None, subscription=None):
+                           modified_since=None, access_mode=None, subscription=None, archived=False):
         """Returns a dict whose keys are int `olid` Open Library
         edition IDs and whose values are OpenLibraryRecords with an
         additional `lenny` field containing Lenny's record for this
@@ -509,7 +509,7 @@ class LennyAPI:
         limit = limit or cls.DEFAULT_LIMIT
         items = [Item.exists(olid)] if olid else Item.get_many(
             offset=offset, limit=limit, encrypted=encrypted, modified_since=modified_since,
-            access_mode=access_mode, subscription=subscription,
+            access_mode=access_mode, subscription=subscription, archived=archived,
         )
         return cls._enrich_items(items, fields=fields)
 
@@ -861,8 +861,7 @@ class LennyAPI:
         encrypt = encrypt and not subscription  # borrowable and members-only never overlap
         try:
             lock_editions(openlibrary_edition)
-            if Item.exists(openlibrary_edition):
-                raise ItemExistsError(f"Item '{openlibrary_edition}' already exists.")
+            cls._refuse_held(openlibrary_edition)
 
             formats = cls.upload_files(files, openlibrary_edition, encrypt=encrypt)
             try:
@@ -881,6 +880,14 @@ class LennyAPI:
         finally:
             db.rollback()
 
+    @staticmethod
+    def _refuse_held(openlibrary_edition: int) -> None:
+        """Raise ItemExistsError if the library holds this edition, archived or not."""
+        if held := Item.held(openlibrary_edition):
+            raise ItemExistsError(
+                f"Item '{openlibrary_edition}' is archived. Restore it instead." if held.archived_at
+                else f"Item '{openlibrary_edition}' already exists.")
+
     @classmethod
     def add_staged(cls, openlibrary_edition: int, source_key: str, encrypt: bool = False, subscription: bool = False):
         """Adds a book whose (already checked) EPUB is in the bucket under `source_key`:
@@ -892,8 +899,7 @@ class LennyAPI:
         encrypt = encrypt and not subscription
         try:
             lock_editions(openlibrary_edition)
-            if Item.exists(openlibrary_edition):
-                raise ItemExistsError(f"Item '{openlibrary_edition}' already exists.")
+            cls._refuse_held(openlibrary_edition)
             dest = f"{openlibrary_edition}.epub"
             try:
                 s3.copy_object(Bucket=s3.BOOKSHELF_BUCKET,
@@ -1001,8 +1007,7 @@ class LennyAPI:
             item = Item.exists(old_olid)
             if not item:
                 raise ItemNotFoundError(f"Item '{old_olid}' not found.")
-            if Item.exists(new_olid):
-                raise ItemExistsError(f"Item '{new_olid}' already exists.")
+            cls._refuse_held(new_olid)
 
             old_keys = cls._item_s3_keys(old_olid)
             old_prefix, new_prefix = str(old_olid), str(new_olid)
@@ -1099,7 +1104,8 @@ class LennyAPI:
 
     @classmethod
     def delete(cls, openlibrary_edition: int) -> None:
-        """Remove an item from S3 and the database (cascades to loans).
+        """Remove an item, live or archived, from S3 and the database, for good:
+        its loans and members-only reads go with it. `archive` is the reversible way.
 
         DB delete commits first, S3 cleanup is best-effort after. The other
         order risks a DB row (and its loans) surviving with its files
@@ -1107,11 +1113,13 @@ class LennyAPI:
         the moment anyone tries to read it. An orphaned S3 object if the DB
         commit fails is just wasted storage, easy to find and clean up later.
         """
-        item = Item.exists(openlibrary_edition)
+        item = Item.held(openlibrary_edition)
         if not item:
             raise ItemNotFoundError(f"Item '{openlibrary_edition}' not found.")
 
         try:
+            # Postgres cascades these too; deleting them here says so and holds on any database.
+            db.query(SubscriptionRead).filter(SubscriptionRead.item_id == item.id).delete()
             db.delete(item)
             db.commit()
         except Exception as e:
@@ -1124,24 +1132,52 @@ class LennyAPI:
             except ClientError as e:
                 logger.warning(f"Could not delete S3 object '{key}': {e}")
 
+    @classmethod
+    def archive(cls, openlibrary_edition: int) -> None:
+        """Hide a book from patrons and return its active loans, keeping its files,
+        row, loans and reads, so `restore` brings it back as it was."""
+        item = Item.exists(openlibrary_edition)
+        if not item:
+            raise ItemNotFoundError(f"Item '{openlibrary_edition}' not found.")
+        try:
+            item.archive()
+            db.commit()
+        except Exception as e:
+            db.rollback()
+            raise DatabaseUpdateError(f"Failed to archive item: {e}.")
+
+    @classmethod
+    def restore(cls, openlibrary_edition: int) -> None:
+        """Put an archived book back in the library."""
+        item = Item.held(openlibrary_edition)
+        if not item or item.archived_at is None:
+            raise ItemNotFoundError(f"Archived item '{openlibrary_edition}' not found.")
+        try:
+            item.archived_at = None
+            db.commit()
+        except Exception as e:
+            db.rollback()
+            raise DatabaseUpdateError(f"Failed to restore item: {e}.")
+
     # A bulk request is admin-typed/pasted, not machine-generated — this cap
     # exists so a malformed request (e.g. an accidental huge paste) can't tie
     # up a worker looping over an unbounded list.
     MAX_BULK_DELETE = 200
 
     @classmethod
-    def delete_many(cls, openlibrary_editions: list) -> dict:
-        """Delete multiple items. One bad ID never aborts the rest.
+    def delete_many(cls, openlibrary_editions: list, action=None, key="deleted") -> dict:
+        """Delete (or `action`, e.g. `archive`) multiple items. One bad ID never aborts the rest.
 
-        Returns {"deleted": [...], "not_found": [...], "failed": {olid: error}}
+        Returns {key: [...], "not_found": [...], "failed": {olid: error}}
         so the caller (CLI or admin UI) can report a precise per-item outcome
         instead of a single pass/fail for the whole batch.
         """
-        result = {"deleted": [], "not_found": [], "failed": {}}
+        action = action or cls.delete
+        result = {key: [], "not_found": [], "failed": {}}
         for olid in openlibrary_editions[:cls.MAX_BULK_DELETE]:
             try:
-                cls.delete(olid)
-                result["deleted"].append(olid)
+                action(olid)
+                result[key].append(olid)
             except ItemNotFoundError:
                 result["not_found"].append(olid)
             except Exception as e:

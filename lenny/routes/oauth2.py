@@ -48,6 +48,7 @@ from lenny.routes.oauth import (
 )
 from lenny.core.exceptions import (
     BookUnavailableError,
+    ItemNotFoundError,
     LendingNotConfiguredError,
     LoanNotFoundError,
     LoanNotRequiredError,
@@ -877,6 +878,8 @@ async def borrow(request: Request, edition_id: int = Form(...)) -> Response:
 
     try:
         loan = item.borrow(tok.patron_email_hash, hashed=True)
+    except ItemNotFoundError:
+        return _error("not_found", f"This library does not hold edition {edition_id}.", status=404)
     except LoanNotRequiredError:
         return _error("not_lendable",
                       "This book is open access and does not need to be borrowed.")

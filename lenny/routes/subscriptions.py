@@ -321,8 +321,12 @@ def _book_stats(frm, to, page, page_size, sort) -> dict:
                       fields=["title", "edition_key"]).items()} if rows else {}
     except Exception:
         logger.warning("Open Library unreachable; subscription stats without titles")
+    # Reads of a deleted book stay counted; `archived` lets the page say it is gone.
+    live = {o for (o,) in db.query(Item.openlibrary_edition).filter(
+        Item.openlibrary_edition.in_([r[0] for r in rows]), Item.archived_at.is_(None))} if rows else set()
     return {"items": [{"olid": f"OL{o}M", "title": titles.get(o), "patrons": p, "opens": int(n),
-                       "last_read": l.isoformat() if l else None} for o, p, n, l in rows],
+                       "last_read": l.isoformat() if l else None, "archived": o not in live}
+                      for o, p, n, l in rows],
             "total": total}
 
 

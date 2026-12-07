@@ -24,6 +24,7 @@ router = APIRouter()
 def _books():
     counts = dict(((enc, sub), n) for enc, sub, n in
                   db.query(Item.encrypted, Item.subscription, func.count(Item.id))
+                  .filter(Item.archived_at.is_(None))
                   .group_by(Item.encrypted, Item.subscription))
     open_, borrowable = counts.get((False, False), 0), counts.get((True, False), 0)
     subscription = sum(n for (enc, sub), n in counts.items() if sub)

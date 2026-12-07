@@ -140,7 +140,7 @@ def import_standardebooks(limit=None, offset=0):
     # `limit` would be spent re-fetching the same first N books on every run (the
     # upload 409s and counts as a success), so asking for "50 more" would import
     # nothing. Cheap: one query, and the catalog is small enough to hold.
-    existing = set(Item.get_all())
+    existing = set(Item.get_all(archived=None))  # an archived book is held too
 
     try:
         books = OpenLibrary.search('id_standard_ebooks:*', offset=offset, fields=['id_standard_ebooks'])

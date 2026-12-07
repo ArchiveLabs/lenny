@@ -198,7 +198,7 @@ def test_add_always_ends_its_transaction_so_the_lock_is_released():
     from lenny.core.api import LennyAPI
     from lenny.core.exceptions import ItemExistsError
     with patch("lenny.core.api.db") as db, \
-         patch("lenny.core.api.Item.exists", return_value=MagicMock()):
+         patch("lenny.core.api.Item.held", return_value=MagicMock()):
         with pytest.raises(ItemExistsError):
             LennyAPI.add(12, [upload_file()])
     db.rollback.assert_called()
