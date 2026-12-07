@@ -21,6 +21,23 @@
 
 Memory: the prebaked images avoid the expensive builds on your server. Building the reader image yourself (see [Prebaked images](#prebaked-images)) has run out of memory on 1 GB hosts. On small machines set `LENNY_WORKERS=1` (see [Configuration](configuration.md#memory)).
 
+### Server size and workers
+
+For more readers, set `LENNY_WORKERS` in `.env` to the number of CPU cores (`nproc` on Linux, `sysctl -n hw.ncpu` on macOS), then run `make start`. It also raises Postgres's connection limit to match.
+
+More workers than cores does not help: readium, the object store, Postgres and nginx share the same cores. If `docker stats` shows the CPU pinned at 100% under load, add cores, not workers. Each worker uses about 200 MB of RAM.
+
+A rough guide, not measured on each size:
+
+| Server | `LENNY_WORKERS` | Reading at the same moment |
+|---|---|---|
+| 1 vCPU, 1–2 GB | `1` | up to about a hundred |
+| 2 vCPU, 4 GB | `2` | a few hundred |
+| 4 vCPU, 8 GB | `4` | one to three thousand |
+| 8 vCPU, 16 GB | `8` | several thousand |
+
+Page turns mostly come from nginx's cache and cost little; the first open of a book costs the most, so many people opening different books in the same minute is the hardest load. Total patrons can be much higher, since usually only a small share read at once.
+
 ## Install
 
 Use a git checkout. `make update` and the image tagging both depend on git.

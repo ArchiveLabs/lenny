@@ -26,7 +26,7 @@ After editing a file by hand, apply it with `make start`. Settings the admin UI 
 | `LENNY_HOST` | `localhost` | Host name used to build public links when `LENNY_PROXY` is empty. |
 | `LENNY_PROXY` | empty | Public base URL, e.g. `https://library.example.org`. Used in OPDS links, sign-in redirects and OAuth metadata. `make tunnel` sets it to the tunnel URL; `make untunnel` clears it. |
 | `LENNY_SEED` | random | Signs session cookies and keys the patron identity hash. Back it up; never change it. The API refuses to start without it. |
-| `LENNY_WORKERS` | `2` (`3`) | uvicorn worker processes. Use `1` on very small machines. |
+| `LENNY_WORKERS` | `2` (`3`) | uvicorn worker processes. Set it to the number of CPU cores for more readers ([Server size and workers](install.md#server-size-and-workers)); `1` on very small machines. Postgres's `max_connections` follows it. |
 | `LENNY_PRODUCTION` | `true` | `false` runs uvicorn with `--reload` and picks up code changes from the checkout. For development. |
 | `LENNY_LOG_LEVEL` | `debug` (`info`) | uvicorn log level. |
 | `LENNY_FORWARDED_ALLOW_IPS` | your Docker network's subnet, else `172.16.0.0/12` | Proxies trusted to set `X-Forwarded-For`. Never `*` and never empty: `*` lets a client pick its own IP, empty makes every patron share one. |
