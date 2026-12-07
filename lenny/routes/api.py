@@ -666,6 +666,8 @@ async def borrow_item(request: Request, response: Response, book_id: int, format
             loan = item.borrow(email, hashed=email_hashed)
         except LoanNotRequiredError:
             pass
+        except ItemNotFoundError:  # deleted while the request was on its way
+            raise HTTPException(status_code=404, detail="Item not found")
         except BookUnavailableError:
             raise HTTPException(status_code=409, detail="No copies available for borrowing")
         except PatronLoanLimitError as e:
@@ -940,9 +942,11 @@ async def admin_get_items(
     limit: Optional[int] = None,
     encrypted: Optional[bool] = None,
     access_mode: Optional[str] = None,
+    archived: bool = False,
 ):
     """
     Admin-scoped catalog listing used by the lenny-app admin UI.
+    `archived=true` lists the archived books instead of the library.
     Same payload as the public /items endpoint, but gated behind admin auth
     so the UI can present management actions (delete, edit) without exposing
     a separate data shape. Kept as a thin wrapper so the underlying enrichment
@@ -965,6 +969,7 @@ async def admin_get_items(
         enriched = await run_in_threadpool(
             LennyAPI.get_enriched_items,
             fields=fields, offset=offset, limit=limit, encrypted=encrypted, access_mode=access_mode,
+            archived=archived,
         )
     except _OL_DOWN:
         raise _ol_unavailable()
@@ -982,6 +987,7 @@ async def admin_search_items(
     encrypted: Optional[bool] = None,
     limit: Optional[int] = None,
     access_mode: Optional[str] = None,
+    archived: bool = False,
 ):
     _require_admin(request)
     _check_access_mode(access_mode)
@@ -990,7 +996,7 @@ async def admin_search_items(
     eff_limit = max(1, min(int(limit or 50), 200))
     items, ol_unavailable = await run_in_threadpool(
         LennyAPI.admin_search_items, q=q.strip(), encrypted=encrypted, limit=eff_limit,
-        access_mode=access_mode,
+        access_mode=access_mode, archived=archived,
     )
     return JSONResponse({
         "items": items, "total": len(items), "limit": eff_limit,
@@ -1001,8 +1007,8 @@ async def admin_search_items(
 @router.delete("/admin/items/{book_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_item(request: Request, book_id: str):
     """
-    Delete an item from the catalog (S3 files + DB record, loans cascade).
-    Requires admin authentication. `book_id` accepts either a bare OLID
+    Delete an item, live or archived, for good (S3 files + DB record; its
+    loans and members-only reads go with it). Requires admin authentication. `book_id` accepts either a bare OLID
     (51008637) or an OpenLibrary edition key (OL51008637M).
     """
     _require_admin(request)
@@ -1029,7 +1035,29 @@ async def delete_items_bulk(request: Request, body: dict = Body(...)):
     accurate per-item summary rather than a single pass/fail for the batch.
     """
     _require_admin(request)
+    return _bulk(body)
 
+
+@router.post("/admin/items/archive", status_code=status.HTTP_200_OK)
+async def archive_items_bulk(request: Request, body: dict = Body(...)):
+    """
+    Archive items: patrons can no longer find, read or borrow them and their
+    active loans are returned, but their files, loans and reads are kept, so
+    /admin/items/restore brings them back. Same body and response shape as
+    /admin/items/delete, with "archived" in place of "deleted".
+    """
+    _require_admin(request)
+    return _bulk(body, LennyAPI.archive, "archived")
+
+
+@router.post("/admin/items/restore", status_code=status.HTTP_200_OK)
+async def restore_items_bulk(request: Request, body: dict = Body(...)):
+    """Put archived items back in the library. Response has "restored"."""
+    _require_admin(request)
+    return _bulk(body, LennyAPI.restore, "restored")
+
+
+def _bulk(body: dict, action=None, key: str = "deleted") -> dict:
     raw_ids = body.get("book_ids")
     if not isinstance(raw_ids, list) or not raw_ids:
         raise HTTPException(status_code=400, detail="'book_ids' (non-empty list) is required")
@@ -1048,7 +1076,7 @@ async def delete_items_bulk(request: Request, body: dict = Body(...)):
         else:
             olids.append(olid)
 
-    result = LennyAPI.delete_many(olids)
+    result = LennyAPI.delete_many(olids, action, key)
     result["invalid"] = invalid
     return result
 
@@ -2184,6 +2212,8 @@ async def admin_create_loan(request: Request, body: dict = Body(...)):
 
     try:
         loan = item.borrow(email)
+    except ItemNotFoundError:
+        raise HTTPException(status_code=404, detail="Item not found")
     except LoanNotRequiredError:
         raise HTTPException(status_code=400, detail="Item is open-access, no loan needed")
     except EmailNotFoundError as e:

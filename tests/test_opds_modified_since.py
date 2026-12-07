@@ -110,6 +110,14 @@ def _query_chain():
     return q
 
 
+def _filters(q):
+    """The clauses passed to `filter`, past the first one, which every catalog query
+    starts with: archived (deleted) books are never in the catalog."""
+    clauses = [str(c.args[0]) for c in q.filter.call_args_list]
+    assert clauses and "archived_at IS NULL" in clauses[0]
+    return clauses[1:]
+
+
 def test_get_many_filters_on_modified_since():
     from lenny.core.models import Item
 
@@ -119,11 +127,11 @@ def test_get_many_filters_on_modified_since():
         mock_db.query.return_value = q
         Item.get_many(modified_since=since)
 
-    assert q.filter.call_count == 1, "expected exactly the modified_since filter"
+    extra = _filters(q)
+    assert len(extra) == 1, "expected exactly the modified_since filter"
     # The filter is a SQLAlchemy BinaryExpression; compiling it is the only way
     # to confirm we filtered the right column with the right operator.
-    clause = str(q.filter.call_args.args[0])
-    assert "updated_at" in clause and ">=" in clause
+    assert "updated_at" in extra[0] and ">=" in extra[0]
 
 
 def test_get_many_without_modified_since_adds_no_filter():
@@ -134,7 +142,7 @@ def test_get_many_without_modified_since_adds_no_filter():
         mock_db.query.return_value = q
         Item.get_many(offset=10, limit=5)
 
-    q.filter.assert_not_called()
+    assert _filters(q) == []
     q.offset.assert_called_once_with(10)
     q.limit.assert_called_once_with(5)
 
@@ -165,9 +173,9 @@ def test_get_many_combines_encrypted_and_modified_since():
         mock_db.query.return_value = q
         Item.get_many(encrypted=True, modified_since=datetime(2026, 8, 1, tzinfo=timezone.utc))
 
-    assert q.filter.call_count == 2
-    clauses = " ".join(str(c.args[0]) for c in q.filter.call_args_list)
-    assert "encrypted" in clauses and "updated_at" in clauses
+    extra = _filters(q)
+    assert len(extra) == 2
+    assert "encrypted" in " ".join(extra) and "updated_at" in " ".join(extra)
 
 
 def test_count_applies_same_filters_but_no_paging():
@@ -180,7 +188,7 @@ def test_count_applies_same_filters_but_no_paging():
         total = Item.count(modified_since=datetime(2026, 8, 1, tzinfo=timezone.utc))
 
     assert total == 42
-    assert q.filter.call_count == 1
+    assert len(_filters(q)) == 1
     q.offset.assert_not_called()
     q.limit.assert_not_called()
 

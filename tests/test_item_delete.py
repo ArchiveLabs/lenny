@@ -39,7 +39,7 @@ def test_delete_many_reports_each_outcome_separately():
     with patch("lenny.core.api.Item") as mock_item_cls, \
          patch("lenny.core.api.s3") as mock_s3, \
          patch("lenny.core.api.db"):
-        mock_item_cls.exists.side_effect = fake_exists
+        mock_item_cls.held.side_effect = fake_exists
         mock_s3.get_keys.return_value = []
 
         result = LennyAPI.delete_many([1, 2, 999])
@@ -58,7 +58,7 @@ def test_delete_many_one_failure_does_not_block_the_rest():
     with patch("lenny.core.api.Item") as mock_item_cls, \
          patch("lenny.core.api.s3") as mock_s3, \
          patch("lenny.core.api.db") as mock_db:
-        mock_item_cls.exists.side_effect = fake_exists
+        mock_item_cls.held.side_effect = fake_exists
         mock_s3.get_keys.return_value = []
         # First commit (for olid=1) raises, second (olid=2) succeeds.
         mock_db.commit.side_effect = [Exception("boom"), None]
@@ -73,7 +73,7 @@ def test_delete_many_respects_max_cap():
     with patch("lenny.core.api.Item") as mock_item_cls, \
          patch("lenny.core.api.s3") as mock_s3, \
          patch("lenny.core.api.db"):
-        mock_item_cls.exists.return_value = None
+        mock_item_cls.held.return_value = None
         mock_s3.get_keys.return_value = []
 
         oversized = list(range(LennyAPI.MAX_BULK_DELETE + 50))

@@ -50,6 +50,7 @@ def test_rename_raises_exists_error_on_target_collision():
 
     with patch("lenny.core.api.Item") as mock_item_cls:
         mock_item_cls.exists.side_effect = fake_exists
+        mock_item_cls.held.side_effect = fake_exists
         with pytest.raises(ItemExistsError):
             LennyAPI.rename_item(123, 456)
 
@@ -64,6 +65,7 @@ def test_rename_moves_s3_keys_and_updates_db():
          patch("lenny.core.api.s3") as mock_s3, \
          patch("lenny.core.api.db"):
         mock_item_cls.exists.side_effect = fake_exists
+        mock_item_cls.held.side_effect = fake_exists
         mock_s3.get_keys.return_value = ["123.epub", "123_encrypted.epub"]
 
         LennyAPI.rename_item(123, 456)
@@ -85,6 +87,7 @@ def test_rename_rolls_back_copies_on_copy_failure():
          patch("lenny.core.api.s3") as mock_s3, \
          patch("lenny.core.api.db"):
         mock_item_cls.exists.side_effect = fake_exists
+        mock_item_cls.held.side_effect = fake_exists
         mock_s3.get_keys.return_value = ["123.epub", "123_encrypted.epub"]
         # First copy succeeds, second raises.
         mock_s3.copy_object.side_effect = [None, _client_error()]
@@ -109,6 +112,7 @@ def test_rename_rolls_back_copies_on_db_failure():
          patch("lenny.core.api.s3") as mock_s3, \
          patch("lenny.core.api.db") as mock_db:
         mock_item_cls.exists.side_effect = fake_exists
+        mock_item_cls.held.side_effect = fake_exists
         mock_s3.get_keys.return_value = ["123.epub"]
         mock_db.commit.side_effect = Exception("db exploded")
 

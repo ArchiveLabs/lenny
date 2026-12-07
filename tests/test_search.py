@@ -31,6 +31,7 @@ def test_item_get_all_returns_dict():
     item2.openlibrary_edition = 222
 
     mock_query = MagicMock()
+    mock_query.filter.return_value = mock_query  # archived books left out
     mock_query.all.return_value = [item1, item2]
 
     with patch("lenny.core.models.db") as mock_db:

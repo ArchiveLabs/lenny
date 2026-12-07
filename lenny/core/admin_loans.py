@@ -140,6 +140,8 @@ def _shape_rows(rows: list, now: datetime.datetime) -> list[dict]:
             "due_at": loan.due_date.isoformat() if loan.due_date else None,
             "returned_at": loan.returned_at.isoformat() if loan.returned_at else None,
             "status": _loan_status(loan, now),
+            # The book was deleted from the library; the loan stays in the history.
+            "book_archived": item.archived_at is not None,
         })
     return out
 
