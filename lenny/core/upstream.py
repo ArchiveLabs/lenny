@@ -49,7 +49,7 @@ class UpstreamUnavailable(requests.exceptions.RequestException):
     """Raised without calling out, because the breaker is open and nothing is cached.
 
     A RequestException so the existing "Open Library unreachable" handlers
-    answer with an empty catalog, exactly as they do for a real failure.
+    treat it exactly as they do a real failure.
     """
 
 

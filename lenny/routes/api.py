@@ -523,6 +523,8 @@ async def get_opds_catalog(request: Request, offset: Optional[int]=None, limit: 
         feed = await run_blocking(
             LennyAPI.opds_feed, offset=offset, limit=limit, auth_mode_direct=is_direct_auth_mode(auth_mode, beta),
             email=email, modified_since=modified_since_dt, limiter=ol_threads())
+    except _OL_DOWN:
+        raise _ol_unavailable()
     except Exception as e:
         logger.exception("OPDS feed error")
         raise HTTPException(status_code=503, detail="Service temporarily unavailable")
@@ -560,14 +562,17 @@ async def get_opds_item(request: Request, book_id: int, session: Optional[str] =
     if not item or item.subscription:
         raise HTTPException(status_code=404, detail="Item not found")
 
+    try:
+        publication = await run_blocking(
+            LennyAPI.opds_feed,
+            olid=book_id, auth_mode_direct=is_direct_auth_mode(auth_mode, beta),
+            email=email, email_hashed=email_hashed, limiter=ol_threads(),
+        )
+    except _OL_DOWN:
+        raise _ol_unavailable()
+
     return Response(
-        content=json.dumps(
-            await run_blocking(
-                LennyAPI.opds_feed,
-                olid=book_id, auth_mode_direct=is_direct_auth_mode(auth_mode, beta),
-                email=email, email_hashed=email_hashed, limiter=ol_threads(),
-            )
-        ),
+        content=json.dumps(publication),
         media_type="application/opds-publication+json"
     )
 
@@ -834,8 +839,13 @@ async def return_item(request: Request, book_id: int, format: str=".epub", sessi
                  redirect_url += "?auth_mode=direct"
              return RedirectResponse(url=redirect_url, status_code=303)
 
+        try:
+            publication = LennyAPI.opds_feed(olid=book_id, auth_mode_direct=is_direct_mode)
+        except _OL_DOWN:
+            # The loan is already returned; an error here would make that look like a failure.
+            publication = LennyDataProvider.empty_catalog(auth_mode_direct=is_direct_mode)
         return Response(
-            content=json.dumps(LennyAPI.opds_feed(olid=book_id, auth_mode_direct=is_direct_mode)),
+            content=json.dumps(publication),
             media_type="application/opds-publication+json"
         )
     except LoanNotRequiredError:
