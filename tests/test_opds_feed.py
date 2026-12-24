@@ -14,10 +14,14 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from urllib.parse import unquote_plus
 
+import httpx
 import pytest
+import requests
 
 # Set TESTING before any lenny imports
 os.environ["TESTING"] = "true"
+
+from lenny.core.upstream import UpstreamUnavailable  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -306,18 +310,70 @@ def test_opds_feed_single_item_unknown_to_open_library_does_not_crash():
     assert feed["publications"] == []
 
 
-def test_opds_feed_returns_empty_catalog_when_open_library_is_unreachable():
+def test_an_empty_page_of_a_non_empty_library_reports_the_real_total():
+    """lenny#208: `numberOfItems: 0` next to `rel=next` told harvesters the library was empty."""
     from lenny.core.api import LennyAPI
-    import httpx
-
-    def boom(*_, **__):
-        raise httpx.ConnectError("nope")
 
     with patch("lenny.core.api.Item.get_many", return_value=[_item(10)]), \
-         patch("lenny.core.api.LennyDataProvider.search", side_effect=boom):
+         patch("lenny.core.api.Item.count", return_value=96), \
+         count_ol_searches(_ol_payload([])):
         feed = LennyAPI.opds_feed(limit=50, auth_mode_direct=False)
 
     assert feed["publications"] == []
+    assert feed["metadata"]["numberOfItems"] == 96
+    assert any(link["rel"] == "next" for link in feed["links"])
+
+
+def test_a_library_with_no_books_still_reports_zero():
+    from lenny.core.api import LennyAPI
+
+    with patch("lenny.core.api.Item.get_many", return_value=[]):
+        feed = LennyAPI.opds_feed(limit=50, auth_mode_direct=False)
+
+    assert feed["metadata"]["numberOfItems"] == 0
+    assert not any(link["rel"] == "next" for link in feed["links"])
+
+
+OL_OUTAGES = [
+    httpx.ConnectError("nope"),
+    requests.exceptions.ConnectionError("nope"),
+    UpstreamUnavailable("breaker open"),
+]
+
+
+@pytest.mark.parametrize("error", OL_OUTAGES, ids=lambda e: type(e).__name__)
+@pytest.mark.parametrize("path", ["/v1/api/opds", "/v1/api/opds/10"])
+def test_opds_answers_503_when_open_library_is_unreachable(path, error):
+    """A 200 with no books reads as "this library is empty"; a harvester retries a 503."""
+    from fastapi.testclient import TestClient
+    from lenny.app import app
+
+    with patch("lenny.core.api.Item.get_many", return_value=[_item(10)]), \
+         patch("lenny.core.api.Item.exists", return_value=_item(10)), \
+         patch("lenny.core.api._guarded_search", side_effect=error):
+        r = TestClient(app, raise_server_exceptions=False).get(path)
+
+    assert r.status_code == 503
+    assert "Open Library" in r.json()["detail"]
+
+
+def test_a_return_still_succeeds_when_open_library_is_unreachable():
+    """The loan is already returned by then, so an outage must not look like a failed return."""
+    import asyncio
+    import json
+    from lenny.routes.api import return_item
+
+    item = _item(10)
+    request = SimpleNamespace(state=SimpleNamespace(email_hashed=False))
+    with patch("lenny.core.api.Item.exists", return_value=item), \
+         patch("lenny.routes.api.is_direct_auth_mode", return_value=False), \
+         patch("lenny.core.api._guarded_search", side_effect=httpx.ConnectError("nope")):
+        # Past the auth decorator, which is not what this is about.
+        r = asyncio.run(return_item.__wrapped__(request=request, book_id=10, item=item, email="a@example.org"))
+
+    item.unborrow.assert_called_once()
+    assert r.status_code == 200
+    assert json.loads(r.body)["publications"] == []
 
 
 # ---------------------------------------------------------------------------
