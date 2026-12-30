@@ -181,8 +181,6 @@ def _stamp_modified(pub_dict: dict, modified: Optional[str]) -> dict:
 @classmethod
 def _lenny_empty_catalog(cls, limit: int = 50, auth_mode_direct: bool = False, title: str = "Lenny Catalog",
                          page: Optional[dict] = None) -> dict:
-    # An empty page is not an empty library: report the same total `rel=next` is
-    # computed from, so the two cannot contradict each other.
     catalog = Catalog(
         metadata=Metadata(title=title, numberOfItems=(page or {}).get("total") or 0),
         links=_lenny_catalog_links(cls.BASE_URL, page=page),
@@ -623,10 +621,8 @@ class LennyAPI:
                 borrowable_map=borrowable_map,
             )
         except (_requests.exceptions.RequestException, _httpx.HTTPError) as e:
-            # Never an empty catalog: a harvester would read that as "this library has
-            # no books". The routes answer 503, which it retries.
             logger.warning(f"Open Library unreachable during OPDS feed build: {e}")
-            raise
+            return LennyDataProvider.empty_catalog(limit=limit, auth_mode_direct=use_direct, page=page)
 
         # Open Library knows none of these editions. Previously this was caught
         # a step earlier, by the enrichment search returning no rows. Still a
