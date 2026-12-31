@@ -182,7 +182,7 @@ def _stamp_modified(pub_dict: dict, modified: Optional[str]) -> dict:
 def _lenny_empty_catalog(cls, limit: int = 50, auth_mode_direct: bool = False, title: str = "Lenny Catalog",
                          page: Optional[dict] = None) -> dict:
     catalog = Catalog(
-        metadata=Metadata(title=title, numberOfItems=0),
+        metadata=Metadata(title=title, numberOfItems=(page or {}).get("total") or 0),
         links=_lenny_catalog_links(cls.BASE_URL, page=page),
         publications=[],
     )

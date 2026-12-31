@@ -320,6 +320,30 @@ def test_opds_feed_returns_empty_catalog_when_open_library_is_unreachable():
     assert feed["publications"] == []
 
 
+def test_an_empty_page_of_a_non_empty_library_reports_the_real_total():
+    """lenny#208: `numberOfItems: 0` next to `rel=next` told harvesters the library was empty."""
+    from lenny.core.api import LennyAPI
+
+    with patch("lenny.core.api.Item.get_many", return_value=[_item(10)]), \
+         patch("lenny.core.api.Item.count", return_value=96), \
+         count_ol_searches(_ol_payload([])):
+        feed = LennyAPI.opds_feed(limit=50, auth_mode_direct=False)
+
+    assert feed["publications"] == []
+    assert feed["metadata"]["numberOfItems"] == 96
+    assert any(link["rel"] == "next" for link in feed["links"])
+
+
+def test_a_library_with_no_books_still_reports_zero():
+    from lenny.core.api import LennyAPI
+
+    with patch("lenny.core.api.Item.get_many", return_value=[]):
+        feed = LennyAPI.opds_feed(limit=50, auth_mode_direct=False)
+
+    assert feed["metadata"]["numberOfItems"] == 0
+    assert not any(link["rel"] == "next" for link in feed["links"])
+
+
 # ---------------------------------------------------------------------------
 # /v1/api/opds/search — the endpoint that was mis-assigning links in production
 # ---------------------------------------------------------------------------
